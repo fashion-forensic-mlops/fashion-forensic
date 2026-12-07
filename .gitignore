@@ -237,3 +237,6 @@ data/raw/
 
 # Temporary files
 tempCodeRunnerFile.py
+
+# M6 monitoring local artifacts
+reports/

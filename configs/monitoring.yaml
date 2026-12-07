@@ -1,0 +1,18 @@
+monitoring:
+  drift_share_threshold: 0.30
+  consecutive_drift_runs: 2
+  wape_degradation_threshold: 0.15
+  baseline_val_wape: 0.35
+
+  known_limitations:
+    covid_window_start: "2020-03-15"
+    covid_window_end: "2020-06-30"
+    stockout_zero_ratio_threshold: 0.80
+    seasonality_months: [11, 12, 1, 2]
+
+  paths:
+    reports_dir: "reports/monitoring"
+    history_jsonl: "reports/monitoring/monitoring_history.jsonl"
+    latest_drift_html: "reports/monitoring/latest_drift_report.html"
+    splits_config: "configs/splits.yaml"
+    forecasting_config: "configs/forecasting.yaml"
