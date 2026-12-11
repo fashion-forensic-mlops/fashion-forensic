@@ -1,0 +1,4 @@
+# Local cold-start model, image-feature, and W&B files
+/artifacts/
+/cache/
+/wandb/
