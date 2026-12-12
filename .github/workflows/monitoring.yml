@@ -1,0 +1,40 @@
+name: M6 Scheduled Monitoring
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install polars pandas numpy pyyaml evidently streamlit pytest ruff
+
+      - name: Run M6 Monitoring (Synthetic Replay)
+        id: run_mon
+        run: |
+          python -m monitoring.run_monitoring --demo-synthetic | tee monitoring_output.log
+          grep "RETRAIN_TRIGGERED=" monitoring_output.log >> "$GITHUB_OUTPUT"
+
+      - name: Check Retraining Status
+        run: |
+          echo "RETRAIN_TRIGGERED=${{ steps.run_mon.outputs.RETRAIN_TRIGGERED }}"
+
+      - name: Upload Monitoring Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitoring-reports
+          path: reports/monitoring/

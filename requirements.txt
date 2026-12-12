@@ -686,3 +686,5 @@ zc-lockfile==4.0
 
 # The following packages are considered to be unsafe in a requirements file:
 # setuptools
+evidently==0.7.23
+streamlit==1.65.0
