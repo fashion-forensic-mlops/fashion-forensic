@@ -25,9 +25,9 @@ The first command verifies the checksums, reloads the fitted objects and compare
 
 Use the **Python (fashion-forensic)** kernel. Run each notebook from the top with its default settings. Restore reports/coldstart and the separate reports/coldstart_h12 evidence, including the saved horizon predictions and the sales-h12-v01 bundle. For the similarity panel, provide the local H&M images or ZIP through FASHION_FORENSIC_RAW if needed.
 
-- [01 Horizon](../notebooks/01_coldstart_horizon.ipynb) reproduces the H1–H12 study from saved validation predictions.
-- [02 Sales](../notebooks/02_sales_forecast.ipynb) replays H6 and the new H12 candidate on their respective validation cohorts.
-- [03 Lifecycle](../notebooks/03_product_lifecycle.ipynb) replays W4 using the frozen candidates.
-- [04 Similarity](../notebooks/04_similarity_demo.ipynb) verifies cosine retrieval from an earlier-dated training catalog and displays the frozen H6/W4 inference example.
+- [03 Horizon](../notebooks/03_coldstart_horizon.ipynb) reproduces the H1–H12 study from saved validation predictions.
+- [04 Sales](../notebooks/04_sales_forecast.ipynb) replays H6 and the new H12 candidate on their respective validation cohorts.
+- [05 Lifecycle](../notebooks/05_product_lifecycle.ipynb) replays W4 using the frozen candidates.
+- [06 Similarity](../notebooks/06_similarity_demo.ipynb) verifies cosine retrieval from an earlier-dated training catalog and displays the frozen H6/W4 inference example.
 
 DVC and CI integration belong to M1. The current DVC pipeline prepares data through build_forecasting_dataset. Keep notebook output, data, cache, images, weights, trained artifacts and W&B run directories in local storage.
