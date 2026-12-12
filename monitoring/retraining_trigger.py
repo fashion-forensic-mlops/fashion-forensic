@@ -14,7 +14,8 @@ def evaluate_retraining_trigger(
 
     Rules:
     1. `drift_share > drift_share_threshold` for `consecutive_drift_runs` consecutive runs, OR
-    2. `clean_rolling_wape > baseline_val_wape * (1 + wape_degradation_threshold)` (>= 15% worse).
+    2. For H6 replay, `horizon_total_wape > baseline_val_wape * (1 + wape_degradation_threshold)`.
+       Older/demo records without that field use `clean_rolling_wape` for compatibility.
     """
     if not history:
         return {
@@ -22,6 +23,7 @@ def evaluate_retraining_trigger(
             "reasons": [],
             "latest_drift_share": 0.0,
             "latest_clean_wape": None,
+            "latest_horizon_wape": None,
             "wape_limit": baseline_val_wape * (1.0 + wape_degradation_threshold),
         }
 
@@ -29,6 +31,9 @@ def evaluate_retraining_trigger(
     latest = history[-1]
     latest_drift = float(latest.get("drift_share", 0.0))
     latest_clean_wape = latest.get("clean_rolling_wape")
+    uses_horizon_wape = "horizon_total_wape" in latest
+    monitored_wape = latest.get("horizon_total_wape") if uses_horizon_wape else latest_clean_wape
+    monitored_wape_label = "H6 total WAPE" if uses_horizon_wape else "Clean rolling WAPE"
     wape_limit = baseline_val_wape * (1.0 + wape_degradation_threshold)
 
     if len(history) >= consecutive_drift_runs:
@@ -39,9 +44,9 @@ def evaluate_retraining_trigger(
                 f"for {consecutive_drift_runs} consecutive runs."
             )
 
-    if latest_clean_wape is not None and float(latest_clean_wape) > wape_limit:
+    if monitored_wape is not None and float(monitored_wape) > wape_limit:
         reasons.append(
-            f"Clean rolling WAPE ({float(latest_clean_wape):.4f}) degraded >= "
+            f"{monitored_wape_label} ({float(monitored_wape):.4f}) degraded >= "
             f"{wape_degradation_threshold * 100:.0f}% above baseline ({baseline_val_wape:.4f}, limit={wape_limit:.4f})."
         )
 
@@ -50,5 +55,8 @@ def evaluate_retraining_trigger(
         "reasons": reasons,
         "latest_drift_share": latest_drift,
         "latest_clean_wape": float(latest_clean_wape) if latest_clean_wape is not None else None,
+        "latest_horizon_wape": (
+            float(monitored_wape) if uses_horizon_wape and monitored_wape is not None else None
+        ),
         "wape_limit": wape_limit,
     }

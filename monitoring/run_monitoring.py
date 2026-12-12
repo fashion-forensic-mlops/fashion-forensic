@@ -12,8 +12,10 @@ import yaml
 from monitoring.drift_and_performance import (
     append_history_jsonl,
     evaluate_weekly_batch,
+    evaluate_six_week_article_horizons,
     load_history_jsonl,
 )
+from monitoring.prediction_io import join_predictions_to_actuals, load_prediction_export
 from monitoring.retraining_trigger import evaluate_retraining_trigger
 
 
@@ -71,6 +73,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run M6 monitoring & retraining trigger.")
     parser.add_argument("--config", type=Path, default=Path("configs/monitoring.yaml"))
     parser.add_argument("--mode", choices=["replay", "synthetic"], default="replay")
+    parser.add_argument(
+        "--predictions",
+        type=Path,
+        help="M4 CSV/Parquet export with article_id, week_start, and y_pred (required for replay).",
+    )
     parser.add_argument("--demo-synthetic", action="store_true", help="Run synthetic replay demo.")
     args = parser.parse_args()
 
@@ -85,27 +92,59 @@ def main() -> None:
             history_path.unlink()
         ref_df, batches = _generate_synthetic_replay()
         feature_cols = ["age_week", "price"]
+        processable_batches = [
+            (week_label, batch_df, batch_df.height, 0)
+            for week_label, batch_df in batches
+        ]
+        horizon_metrics = None
+        prediction_stats = None
     else:
+        if args.predictions is None:
+            parser.error("--predictions is required in replay mode; M6 must not use actuals as predictions.")
         panel_path = Path("data/processed/weekly_panel.parquet")
         if not panel_path.exists():
             raise FileNotFoundError(
                 f"{panel_path} not found. Run DVC pipeline or pass --demo-synthetic."
             )
         panel = pl.read_parquet(panel_path)
-        ref_df = panel.filter(pl.col("week_start") <= date(2020, 3, 14)).with_columns(
-            pl.col("units_sold").cast(pl.Float64).alias("y_pred")
+        predictions = load_prediction_export(args.predictions)
+        aligned_panel, prediction_stats = join_predictions_to_actuals(panel, predictions)
+        label_cutoff = date.fromisoformat(str(cfg["label_cutoff_exclusive"]))
+        matched_mask = pl.col("prediction_matched") & pl.col("y_pred").is_not_null()
+        ref_df = aligned_panel.filter(
+            (pl.col("week_start") < label_cutoff) & matched_mask
         )
-        post_df = panel.filter(pl.col("week_start") > date(2020, 3, 14)).with_columns(
-            pl.col("units_sold").cast(pl.Float64).alias("y_pred")
-        )
-        batches = [
+        if ref_df.is_empty():
+            raise ValueError(
+                "No M4 predictions matched actual rows before the exclusive label cutoff; "
+                "M6 needs a matched reference batch for drift comparison."
+            )
+        post_df = aligned_panel.filter(pl.col("week_start") >= label_cutoff)
+        weekly_batches = [
             (str(wk), grp)
             for (wk,), grp in post_df.sort("week_start").group_by("week_start", maintain_order=True)
         ]
-        feature_cols = ["age_week"]
+        processable_batches = []
+        for week_label, week_df in weekly_batches:
+            matched_week = week_df.filter(matched_mask)
+            processable_batches.append(
+                (
+                    week_label,
+                    matched_week,
+                    matched_week.height,
+                    week_df.height - matched_week.height,
+                )
+            )
+        processable_batches = [batch for batch in processable_batches if batch[2] > 0]
+        if not processable_batches:
+            raise ValueError(
+                "No M4 predictions matched actual replay rows on or after the exclusive label cutoff."
+            )
+        feature_cols = [column for column in ["age_week"] if column in aligned_panel.columns]
+        horizon_metrics = evaluate_six_week_article_horizons(aligned_panel)
 
-    for i, (wk_label, batch_df) in enumerate(batches):
-        out_html = html_path if i == len(batches) - 1 else None
+    for i, (wk_label, batch_df, matched_rows, unmatched_rows) in enumerate(processable_batches):
+        out_html = html_path if i == len(processable_batches) - 1 else None
         record = evaluate_weekly_batch(
             reference_df=ref_df,
             current_df=batch_df,
@@ -116,6 +155,20 @@ def main() -> None:
             stockout_zero_ratio_threshold=float(lim_cfg["stockout_zero_ratio_threshold"]),
             html_output_path=out_html,
         )
+        if prediction_stats is not None:
+            record.update(
+                {
+                    "replay_actual_rows": matched_rows + unmatched_rows,
+                    "matched_prediction_rows": matched_rows,
+                    "actual_rows_without_prediction": unmatched_rows,
+                    "prediction_match_rate": matched_rows / (matched_rows + unmatched_rows),
+                    "prediction_export_rows_without_actual": prediction_stats[
+                        "predictions_without_actual"
+                    ],
+                }
+            )
+            if i == len(processable_batches) - 1:
+                record.update(horizon_metrics)
         append_history_jsonl(record, history_path)
 
     history = load_history_jsonl(history_path)
@@ -127,8 +180,26 @@ def main() -> None:
         wape_degradation_threshold=float(cfg["wape_degradation_threshold"]),
     )
 
-    print(f"Processed {len(batches)} weekly batch(es). History saved to {history_path}.")
-    print(f"Latest drift_share={decision['latest_drift_share']:.3f}, clean_wape={decision['latest_clean_wape']}")
+    print(f"Processed {len(processable_batches)} weekly batch(es). History saved to {history_path}.")
+    if prediction_stats is not None:
+        print(
+            "Prediction alignment: "
+            f"{prediction_stats['predictions_with_actual']}/{prediction_stats['exported_prediction_rows']} "
+            "export rows matched actuals; "
+            f"{prediction_stats['predictions_without_actual']} prediction row(s) had no actual."
+        )
+        print(
+            f"H6 complete horizons={horizon_metrics['horizon_complete_articles']}/"
+            f"{horizon_metrics['horizon_candidate_articles']}, "
+            f"total WAPE={horizon_metrics['horizon_total_wape']}"
+        )
+        latest_wape = decision["latest_horizon_wape"]
+        print(f"Latest drift_share={decision['latest_drift_share']:.3f}, H6_total_wape={latest_wape}")
+    else:
+        print(
+            f"Latest drift_share={decision['latest_drift_share']:.3f}, "
+            f"clean_wape={decision['latest_clean_wape']}"
+        )
     for reason in decision["reasons"]:
         print(f"Trigger reason: {reason}")
     print(f"RETRAIN_TRIGGERED={'true' if decision['retrain'] else 'false'}")
