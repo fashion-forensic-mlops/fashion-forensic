@@ -143,6 +143,28 @@ class VisualCatalog:
         return counts
 
 
+def load_archived_encoder(output, source_repo):
+    """Load and verify the archived image encoder for inference."""
+    from torchvision.models import ResNet18_Weights
+
+    from .features import ImageEncoder
+
+    weights = output / "cache/weights"
+    checkpoint = weights / Path(ResNet18_Weights.DEFAULT.url).name
+    # Fail before initializing the encoder if the archived weights are absent.
+    with checkpoint.open("rb") as stream:
+        digest = file_digest(stream, "sha256").hexdigest()
+    schema = json.loads((output / "artifacts/input_output_schema.json").read_text(encoding="utf-8"))
+    expected = schema["image_features"]
+    if digest != expected["weights_sha256"]:
+        raise ValueError("The local ResNet18 checkpoint differs from the archived image schema.")
+    encoder = ImageEncoder(Path(source_repo), weights)
+    for field in ("model", "weights", "weights_sha256", "transform", "image_config", "output_dim"):
+        if encoder.metadata[field] != expected[field]:
+            raise ValueError(f"Archived image pipeline mismatch in {field}.")
+    return encoder
+
+
 class ProductPredictor:
     def __init__(self, output, source_repo):
         output = Path(output)
@@ -178,23 +200,7 @@ class ProductPredictor:
         return predictor
 
     def _load_retrieval(self, output, source_repo):
-        from torchvision.models import ResNet18_Weights
-
-        from .features import ImageEncoder
-
-        weights = output / "cache/weights"
-        checkpoint = weights / Path(ResNet18_Weights.DEFAULT.url).name
-        # Fail before initializing the encoder if the archived weights are absent.
-        with checkpoint.open("rb") as stream:
-            digest = file_digest(stream, "sha256").hexdigest()
-        schema = json.loads((output / "artifacts/input_output_schema.json").read_text(encoding="utf-8"))
-        expected = schema["image_features"]
-        if digest != expected["weights_sha256"]:
-            raise ValueError("The local ResNet18 checkpoint differs from the archived image schema.")
-        self.encoder = ImageEncoder(Path(source_repo), weights)
-        for field in ("model", "weights", "weights_sha256", "transform", "image_config", "output_dim"):
-            if self.encoder.metadata[field] != expected[field]:
-                raise ValueError(f"Archived image pipeline mismatch in {field}.")
+        self.encoder = load_archived_encoder(output, source_repo)
         self.catalog = joblib.load(output / "cache" / "visual_catalog.joblib")
 
     def predict_product(self, image, first_sale_date):
