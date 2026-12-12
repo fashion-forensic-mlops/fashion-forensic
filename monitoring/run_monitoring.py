@@ -74,9 +74,14 @@ def main() -> None:
     parser.add_argument("--config", type=Path, default=Path("configs/monitoring.yaml"))
     parser.add_argument("--mode", choices=["replay", "synthetic"], default="replay")
     parser.add_argument(
-        "--predictions",
+        "--reference-predictions",
         type=Path,
-        help="M4 CSV/Parquet export with article_id, week_start, and y_pred (required for replay).",
+        help="M4 export for the reference article cohort (validation split).",
+    )
+    parser.add_argument(
+        "--replay-predictions",
+        type=Path,
+        help="M4 export for the replay article cohort (test split).",
     )
     parser.add_argument("--demo-synthetic", action="store_true", help="Run synthetic replay demo.")
     args = parser.parse_args()
@@ -92,58 +97,59 @@ def main() -> None:
             history_path.unlink()
         ref_df, batches = _generate_synthetic_replay()
         feature_cols = ["age_week", "price"]
-        processable_batches = [
-            (week_label, batch_df, batch_df.height, 0)
-            for week_label, batch_df in batches
-        ]
+        processable_batches = batches
         horizon_metrics = None
-        prediction_stats = None
     else:
-        if args.predictions is None:
-            parser.error("--predictions is required in replay mode; M6 must not use actuals as predictions.")
+        if args.reference_predictions is None or args.replay_predictions is None:
+            parser.error(
+                "--reference-predictions and --replay-predictions are required in replay mode; "
+                "M6 must not use actuals as predictions."
+            )
         panel_path = Path("data/processed/weekly_panel.parquet")
         if not panel_path.exists():
             raise FileNotFoundError(
                 f"{panel_path} not found. Run DVC pipeline or pass --demo-synthetic."
             )
         panel = pl.read_parquet(panel_path)
-        predictions = load_prediction_export(args.predictions)
-        aligned_panel, prediction_stats = join_predictions_to_actuals(panel, predictions)
-        label_cutoff = date.fromisoformat(str(cfg["label_cutoff_exclusive"]))
-        matched_mask = pl.col("prediction_matched") & pl.col("y_pred").is_not_null()
-        ref_df = aligned_panel.filter(
-            (pl.col("week_start") < label_cutoff) & matched_mask
+        reference_predictions = load_prediction_export(args.reference_predictions)
+        replay_predictions = load_prediction_export(args.replay_predictions)
+        overlapping_articles = set(reference_predictions["article_id"].to_list()).intersection(
+            replay_predictions["article_id"].to_list()
         )
+        if overlapping_articles:
+            examples = sorted(overlapping_articles)[:3]
+            raise ValueError(
+                "Reference and replay exports must contain disjoint article cohorts; "
+                f"overlap examples: {examples}."
+            )
+        reference_panel, reference_stats = join_predictions_to_actuals(
+            panel, reference_predictions
+        )
+        replay_panel, replay_stats = join_predictions_to_actuals(panel, replay_predictions)
+        matched_mask = pl.col("prediction_matched") & pl.col("y_pred").is_not_null()
+        ref_df = reference_panel.filter(matched_mask)
         if ref_df.is_empty():
             raise ValueError(
-                "No M4 predictions matched actual rows before the exclusive label cutoff; "
-                "M6 needs a matched reference batch for drift comparison."
+                "No M4 reference predictions matched actual rows; "
+                "M6 needs the validation cohort for drift comparison."
             )
-        post_df = aligned_panel.filter(pl.col("week_start") >= label_cutoff)
+        replay_df = replay_panel.filter(matched_mask)
+        if replay_df.is_empty():
+            raise ValueError("No M4 replay predictions matched actual rows in the test cohort.")
         weekly_batches = [
             (str(wk), grp)
-            for (wk,), grp in post_df.sort("week_start").group_by("week_start", maintain_order=True)
+            for (wk,), grp in replay_df.sort("week_start").group_by("week_start", maintain_order=True)
         ]
-        processable_batches = []
-        for week_label, week_df in weekly_batches:
-            matched_week = week_df.filter(matched_mask)
-            processable_batches.append(
-                (
-                    week_label,
-                    matched_week,
-                    matched_week.height,
-                    week_df.height - matched_week.height,
-                )
-            )
-        processable_batches = [batch for batch in processable_batches if batch[2] > 0]
-        if not processable_batches:
-            raise ValueError(
-                "No M4 predictions matched actual replay rows on or after the exclusive label cutoff."
-            )
-        feature_cols = [column for column in ["age_week"] if column in aligned_panel.columns]
-        horizon_metrics = evaluate_six_week_article_horizons(aligned_panel)
+        processable_batches = weekly_batches
+        feature_cols = [column for column in ["age_week"] if column in replay_panel.columns]
+        horizon_metrics = evaluate_six_week_article_horizons(replay_df)
+        replay_match_rate = (
+            replay_stats["predictions_with_actual"] / replay_stats["exported_prediction_rows"]
+            if replay_stats["exported_prediction_rows"]
+            else 0.0
+        )
 
-    for i, (wk_label, batch_df, matched_rows, unmatched_rows) in enumerate(processable_batches):
+    for i, (wk_label, batch_df) in enumerate(processable_batches):
         out_html = html_path if i == len(processable_batches) - 1 else None
         record = evaluate_weekly_batch(
             reference_df=ref_df,
@@ -155,16 +161,13 @@ def main() -> None:
             stockout_zero_ratio_threshold=float(lim_cfg["stockout_zero_ratio_threshold"]),
             html_output_path=out_html,
         )
-        if prediction_stats is not None:
+        if not use_synthetic:
             record.update(
                 {
-                    "replay_actual_rows": matched_rows + unmatched_rows,
-                    "matched_prediction_rows": matched_rows,
-                    "actual_rows_without_prediction": unmatched_rows,
-                    "prediction_match_rate": matched_rows / (matched_rows + unmatched_rows),
-                    "prediction_export_rows_without_actual": prediction_stats[
-                        "predictions_without_actual"
-                    ],
+                    "replay_prediction_export_rows": replay_stats["exported_prediction_rows"],
+                    "replay_prediction_matched_rows": replay_stats["predictions_with_actual"],
+                    "replay_predictions_without_actual": replay_stats["predictions_without_actual"],
+                    "prediction_match_rate": replay_match_rate,
                 }
             )
             if i == len(processable_batches) - 1:
@@ -181,13 +184,13 @@ def main() -> None:
     )
 
     print(f"Processed {len(processable_batches)} weekly batch(es). History saved to {history_path}.")
-    if prediction_stats is not None:
-        print(
-            "Prediction alignment: "
-            f"{prediction_stats['predictions_with_actual']}/{prediction_stats['exported_prediction_rows']} "
-            "export rows matched actuals; "
-            f"{prediction_stats['predictions_without_actual']} prediction row(s) had no actual."
-        )
+    if not use_synthetic:
+        for cohort, stats in (("reference", reference_stats), ("replay", replay_stats)):
+            print(
+                f"{cohort.capitalize()} prediction alignment: "
+                f"{stats['predictions_with_actual']}/{stats['exported_prediction_rows']} "
+                f"export rows matched actuals; {stats['predictions_without_actual']} had no actual."
+            )
         print(
             f"H6 complete horizons={horizon_metrics['horizon_complete_articles']}/"
             f"{horizon_metrics['horizon_candidate_articles']}, "
