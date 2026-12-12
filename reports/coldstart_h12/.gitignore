@@ -1,0 +1,8 @@
+/cache/
+/artifacts/
+/wandb/
+/figures/
+/private/
+/audit/
+/downloads/
+/*.tmp

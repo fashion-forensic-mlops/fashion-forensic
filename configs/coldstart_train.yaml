@@ -1,0 +1,10 @@
+output: reports/coldstart_runs
+seed: 42
+model_jobs: 2
+pca_components: 32
+sales:
+  selected_horizon: 6
+lifecycle:
+  confirmation_weeks: 4
+  sensitivity_weeks: 8
+  rsf_feature_bins: 64
