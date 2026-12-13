@@ -35,7 +35,7 @@ def test_exports_six_calendar_weeks_with_ids_and_precision_preserved(tmp_path):
     incoming.mkdir()
     image = incoming / "product,front.jpg"
     image.touch()
-    source = _input_csv(incoming / "batch.csv", [("0001042", "2020-02-29", image.name)])
+    source = _input_csv(incoming / "batch.csv", [("0000001042", "2020-02-29", image.name)])
     output = tmp_path / "forecast.csv"
     expected = np.array([0.0, 1.2345678901234567, 2e-15, 15.675, 14.5, 63.125])
     calls = []
@@ -48,7 +48,7 @@ def test_exports_six_calendar_weeks_with_ids_and_precision_preserved(tmp_path):
     assert export_batch(source, output, predict) == (1, 0)
     assert calls == [(image.resolve(), "2020-02-29")]
     rows = _forecast_csv(output)
-    assert [row["article_id"] for row in rows] == ["0001042"] * 6
+    assert [row["article_id"] for row in rows] == ["0000001042"] * 6
     assert [row["week_start"] for row in rows] == [
         "2020-02-24", "2020-03-02", "2020-03-09", "2020-03-16", "2020-03-23", "2020-03-30",
     ]
@@ -64,8 +64,8 @@ def test_malformed_date_skips_row_before_prediction(tmp_path, capsys, bad_date, 
     image = tmp_path / "local.jpg"
     image.touch()
     source = _input_csv(tmp_path / "batch.csv", [
-        ("0000091", bad_date, image.name),
-        ("0000092", "2020-02-24", image.name),
+        ("0000000091", bad_date, image.name),
+        ("0000000092", "2020-02-24", image.name),
     ])
     output = tmp_path / "forecast.csv"
     predicted_dates = []
@@ -77,9 +77,9 @@ def test_malformed_date_skips_row_before_prediction(tmp_path, capsys, bad_date, 
     assert export_batch(source, output, predict) == (1, 1)
     assert predicted_dates == ["2020-02-24"]
     rows = _forecast_csv(output)
-    assert [row["article_id"] for row in rows] == ["0000092"] * 6
+    assert [row["article_id"] for row in rows] == ["0000000092"] * 6
     assert rows[0]["week_start"] == "2020-02-24"
-    assert reason in _failure_reason(capsys.readouterr().err, "0000091")
+    assert reason in _failure_reason(capsys.readouterr().err, "0000000091")
 
 
 def test_skips_missing_or_unreadable_images_and_duplicate_output_ids(tmp_path, capsys):
@@ -89,11 +89,11 @@ def test_skips_missing_or_unreadable_images_and_duplicate_output_ids(tmp_path, c
     for image in (good_image, broken_image, duplicate_image):
         image.touch()
     source = _input_csv(tmp_path / "batch.csv", [
-        ("0000161", "2020-04-01", "missing.jpg"),
-        ("0000162", "2020-04-02", str(good_image.resolve())),
-        ("0000163", "2020-04-03", broken_image.name),
-        ("0000162", "2020-04-04", duplicate_image.name),
-        ("0000164", "2020-04-05", good_image.name),
+        ("0000000161", "2020-04-01", "missing.jpg"),
+        ("0000000162", "2020-04-02", str(good_image.resolve())),
+        ("0000000163", "2020-04-03", broken_image.name),
+        ("0000000162", "2020-04-04", duplicate_image.name),
+        ("0000000164", "2020-04-05", good_image.name),
     ])
     output = tmp_path / "forecast.csv"
     calls = []
@@ -110,11 +110,11 @@ def test_skips_missing_or_unreadable_images_and_duplicate_output_ids(tmp_path, c
         (broken_image.name, "2020-04-03"),
         (good_image.name, "2020-04-05"),
     ]
-    assert [row["article_id"] for row in _forecast_csv(output)] == ["0000162"] * 6 + ["0000164"] * 6
+    assert [row["article_id"] for row in _forecast_csv(output)] == ["0000000162"] * 6 + ["0000000164"] * 6
     errors = capsys.readouterr().err
-    assert "image" in _failure_reason(errors, "0000161")
-    assert "image" in _failure_reason(errors, "0000163")
-    assert "duplicate" in _failure_reason(errors, "0000162")
+    assert "image" in _failure_reason(errors, "0000000161")
+    assert "image" in _failure_reason(errors, "0000000163")
+    assert "duplicate" in _failure_reason(errors, "0000000162")
 
 
 @pytest.mark.parametrize("prediction", [
@@ -128,8 +128,8 @@ def test_unusable_forecasts_do_not_emit_rows_or_fallback_zeros(tmp_path, capsys,
     image = tmp_path / "local.jpg"
     image.touch()
     source = _input_csv(tmp_path / "batch.csv", [
-        ("0000241", "2020-04-01", image.name),
-        ("0000242", "2020-04-02", image.name),
+        ("0000000241", "2020-04-01", image.name),
+        ("0000000242", "2020-04-02", image.name),
     ])
     output = tmp_path / "forecast.csv"
     valid = np.arange(1, 7, dtype=float)
@@ -139,6 +139,6 @@ def test_unusable_forecasts_do_not_emit_rows_or_fallback_zeros(tmp_path, capsys,
 
     assert export_batch(source, output, predict) == (1, 1)
     rows = _forecast_csv(output)
-    assert [row["article_id"] for row in rows] == ["0000242"] * 6
+    assert [row["article_id"] for row in rows] == ["0000000242"] * 6
     np.testing.assert_array_equal([float(row["y_pred"]) for row in rows], valid)
-    _failure_reason(capsys.readouterr().err, "0000241")
+    _failure_reason(capsys.readouterr().err, "0000000241")

@@ -23,16 +23,29 @@ The first command verifies the checksums, reloads the fitted objects and compare
 
 ## M6 batch sales export
 
-From the repo root, activate the project Python environment. Restore the trusted `reports/coldstart/artifacts/sales-candidate.joblib` from the frozen H6 MLP v02 project export (`sales:v0`, run `bybhem1j`), the archived image schema and ResNet-18 weights listed in the [model card](m4-model-card.md). The input CSV needs `article_id,first_sale_date,image_path`. Keep article IDs as strings, use `YYYY-MM-DD` dates, and supply readable local image paths. Relative paths are resolved from the input CSV's directory.
+From the repo root, activate the project Python environment. Restore the trusted `reports/coldstart/artifacts/sales-candidate.joblib` from the frozen H6 MLP v02 project export (`sales:v0`, run `bybhem1j`), the archived image schema and ResNet-18 weights listed in the [model card](m4-model-card.md). The input CSV needs `article_id,first_sale_date,image_path`. Use `YYYY-MM-DD` dates and readable local image paths. Relative paths are resolved from the input CSV's directory. The CLI pads numeric IDs to ten digits. For the DVC cohorts, `--catalog` also checks the canonical IDs against the snapshot.
 
 ~~~powershell
 $env:PYTHONPATH = (Resolve-Path .\src).Path
-python -B -m coldstart.batch_sales --articles "..\m6_artifacts\reference_articles.csv" --output "..\m6_artifacts\reference_predictions.csv"
+$handoff = "..\m6_artifacts"
+$actuals = "..\m6_private_actuals"
+python -B -m coldstart.prepare_h6_handoff --output $handoff --actuals-dir $actuals
+python -B -m coldstart.batch_sales --catalog ".\data\processed\article_splits.parquet" `
+    --articles "$handoff\reference_articles.csv" --output "$handoff\reference_predictions.csv" `
+    --articles "$handoff\replay_articles.csv" --output "$handoff\replay_predictions.csv"
+python -B -m coldstart.verify_h6_handoff --split validation --archive ".\reports\coldstart" `
+    --articles "$handoff\reference_articles.csv" --predictions "$handoff\reference_predictions.csv" `
+    --actuals "$actuals\reference_actuals.csv"
+python -B -m coldstart.verify_h6_handoff --split test --archive ".\reports\coldstart" `
+    --articles "$handoff\replay_articles.csv" --predictions "$handoff\replay_predictions.csv" `
+    --actuals "$actuals\replay_actuals.csv"
 ~~~
 
-Use a fresh output path outside Git for each batch. The export uses exactly `article_id,week_start,y_pred`. Each success has six rows starting on the Monday of the first-sale week. Read with `pd.read_csv(path, dtype={"article_id": "string"}, parse_dates=["week_start"])` to preserve leading zeros. Input failures are reported by ID on stderr, and an export with rejected inputs exits with code 2. Its CSV contains only the successful articles.
+Use fresh output paths outside Git. The export uses exactly `article_id,week_start,y_pred`. Each successful article has six rows starting on the Monday of its first-sale week. Read with `pd.read_csv(path, dtype={"article_id": "string"}, parse_dates=["week_start"])`. Set the ID column to text when importing into Excel, since numeric inference can change `0289834016` to `289834016` even when the CSV has the correct ID. Failures are reported by ID on stderr. An export with rejected inputs returns code 2 and keeps the successful articles.
 
-Supply separate article lists for reference and replay. To select articles from the DVC snapshot, supply the date boundaries, boundary inclusion rules, and eligible cohort for each period.
+The preparation command uses the original H6 cohorts and exclusive label cutoffs. Reference is validation through the 2020-03-15 cutoff (8,514 eligible articles). Replay is test through the 2020-09-23 cutoff (8,865). Both require six observed weeks and a photo from the archived DVC image snapshot. The batch reads already processed DVC photos using the archived encoder path. Verification joins on article and Monday, retains genuine zero-sales weeks, and computes WAPE over six-week article totals.
+
+Send M6 only `reference_predictions.csv` and `replay_predictions.csv` with the row counts and WAPE. Keep article manifests and weekly actuals local.
 
 Run the original H6 validation baseline separately with `python -B -m coldstart.verify_h6_baseline`. It compares the frozen model's six-week predictions with the matching archived validation targets. Restore the DVC inputs and feature cache listed under [M1 training](#m1-training), plus `frozen_selection.json`, `horizon_decision.json`, and `sales_validation.csv` from the H6 archive. The batch export takes no sales actuals.
 
