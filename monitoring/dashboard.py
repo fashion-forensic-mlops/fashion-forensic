@@ -36,22 +36,37 @@ def main() -> None:
         wape_degradation_threshold=float(cfg["wape_degradation_threshold"]),
     )
 
-    col1, col2, col3, col4 = st.columns(4)
     latest = history[-1]
+    latest_wape = (
+        latest.get("horizon_total_wape")
+        if "horizon_total_wape" in latest
+        else latest.get("clean_rolling_wape")
+    )
+    wape_label = "H6 Total WAPE" if "horizon_total_wape" in latest else "Clean Weekly WAPE"
+    col1, col2, col3, col4, col5 = st.columns(5)
     col1.metric("Latest Week", latest["week_label"])
-    col2.metric("Clean Rolling WAPE", f"{latest['clean_rolling_wape']:.4f}" if latest["clean_rolling_wape"] else "N/A")
+    col2.metric(wape_label, f"{latest_wape:.4f}" if latest_wape is not None and pd.notna(latest_wape) else "N/A")
     col3.metric("Drift Share", f"{latest['drift_share']:.2%}")
-    col4.metric("Retrain Triggered", "YES" if decision["retrain"] else "NO")
+    if "prediction_match_rate" in latest:
+        col4.metric("Prediction Match", f"{latest['prediction_match_rate']:.1%}")
+    col5.metric("Retrain Triggered", "YES" if decision["retrain"] else "NO")
 
     if decision["retrain"]:
         st.error("Retraining Triggered:\n- " + "\n- ".join(decision["reasons"]))
     else:
         st.success("Model is within monitoring thresholds.")
 
-    st.subheader("Rolling WAPE: Clean vs Raw vs Baseline")
+    st.subheader("Weekly WAPE Diagnostics: Clean vs Raw")
     wape_df = df[["week_label", "clean_rolling_wape", "raw_rolling_wape"]].set_index("week_label")
-    wape_df["baseline_val_wape"] = float(cfg["baseline_val_wape"])
     st.line_chart(wape_df)
+
+    if "horizon_total_wape" in df.columns:
+        horizon_df = df.loc[df["horizon_total_wape"].notna(), ["week_label", "horizon_total_wape"]]
+        if not horizon_df.empty:
+            horizon_df = horizon_df.set_index("week_label")
+            horizon_df["m4_validation_baseline"] = float(cfg["baseline_val_wape"])
+            st.subheader("H6 Article Total WAPE vs M4 Validation Baseline")
+            st.line_chart(horizon_df)
 
     st.subheader("Weekly Drift Share")
     st.bar_chart(df[["week_label", "drift_share"]].set_index("week_label"))

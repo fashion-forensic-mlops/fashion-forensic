@@ -11,9 +11,11 @@ import yaml
 
 from monitoring.drift_and_performance import (
     append_history_jsonl,
+    evaluate_six_week_article_horizons,
     evaluate_weekly_batch,
     load_history_jsonl,
 )
+from monitoring.prediction_io import join_predictions_to_actuals, load_prediction_export
 from monitoring.retraining_trigger import evaluate_retraining_trigger
 
 
@@ -71,6 +73,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run M6 monitoring & retraining trigger.")
     parser.add_argument("--config", type=Path, default=Path("configs/monitoring.yaml"))
     parser.add_argument("--mode", choices=["replay", "synthetic"], default="replay")
+    parser.add_argument(
+        "--reference-predictions",
+        type=Path,
+        help="M4 export for the reference article cohort (validation split).",
+    )
+    parser.add_argument(
+        "--replay-predictions",
+        type=Path,
+        help="M4 export for the replay article cohort (test split).",
+    )
     parser.add_argument("--demo-synthetic", action="store_true", help="Run synthetic replay demo.")
     args = parser.parse_args()
 
@@ -85,27 +97,60 @@ def main() -> None:
             history_path.unlink()
         ref_df, batches = _generate_synthetic_replay()
         feature_cols = ["age_week", "price"]
+        processable_batches = batches
+        horizon_metrics = None
     else:
+        if args.reference_predictions is None or args.replay_predictions is None:
+            parser.error(
+                "--reference-predictions and --replay-predictions are required in replay mode; "
+                "M6 must not use actuals as predictions."
+            )
         panel_path = Path("data/processed/weekly_panel.parquet")
         if not panel_path.exists():
             raise FileNotFoundError(
                 f"{panel_path} not found. Run DVC pipeline or pass --demo-synthetic."
             )
         panel = pl.read_parquet(panel_path)
-        ref_df = panel.filter(pl.col("week_start") <= date(2020, 3, 14)).with_columns(
-            pl.col("units_sold").cast(pl.Float64).alias("y_pred")
+        reference_predictions = load_prediction_export(args.reference_predictions)
+        replay_predictions = load_prediction_export(args.replay_predictions)
+        overlapping_articles = set(reference_predictions["article_id"].to_list()).intersection(
+            replay_predictions["article_id"].to_list()
         )
-        post_df = panel.filter(pl.col("week_start") > date(2020, 3, 14)).with_columns(
-            pl.col("units_sold").cast(pl.Float64).alias("y_pred")
+        if overlapping_articles:
+            examples = sorted(overlapping_articles)[:3]
+            raise ValueError(
+                "Reference and replay exports must contain disjoint article cohorts; "
+                f"overlap examples: {examples}."
+            )
+        reference_panel, reference_stats = join_predictions_to_actuals(
+            panel, reference_predictions
         )
-        batches = [
+        replay_panel, replay_stats = join_predictions_to_actuals(panel, replay_predictions)
+        matched_mask = pl.col("prediction_matched") & pl.col("y_pred").is_not_null()
+        ref_df = reference_panel.filter(matched_mask)
+        if ref_df.is_empty():
+            raise ValueError(
+                "No M4 reference predictions matched actual rows; "
+                "M6 needs the validation cohort for drift comparison."
+            )
+        replay_df = replay_panel.filter(matched_mask)
+        if replay_df.is_empty():
+            raise ValueError("No M4 replay predictions matched actual rows in the test cohort.")
+        weekly_batches = [
             (str(wk), grp)
-            for (wk,), grp in post_df.sort("week_start").group_by("week_start", maintain_order=True)
+            for (wk,), grp in replay_df.sort("week_start").group_by("week_start", maintain_order=True)
         ]
-        feature_cols = ["age_week"]
+        processable_batches = weekly_batches
+        feature_cols = [column for column in ["age_week"] if column in replay_panel.columns]
+        horizon_metrics = evaluate_six_week_article_horizons(replay_df)
+        replay_match_rate = (
+            replay_stats["predictions_with_actual"] / replay_stats["exported_prediction_rows"]
+            if replay_stats["exported_prediction_rows"]
+            else 0.0
+        )
 
-    for i, (wk_label, batch_df) in enumerate(batches):
-        out_html = html_path if i == len(batches) - 1 else None
+    for i, (wk_label, batch_df) in enumerate(processable_batches):
+        out_html = html_path if i == len(processable_batches) - 1 else None
         record = evaluate_weekly_batch(
             reference_df=ref_df,
             current_df=batch_df,
@@ -116,6 +161,17 @@ def main() -> None:
             stockout_zero_ratio_threshold=float(lim_cfg["stockout_zero_ratio_threshold"]),
             html_output_path=out_html,
         )
+        if not use_synthetic:
+            record.update(
+                {
+                    "replay_prediction_export_rows": replay_stats["exported_prediction_rows"],
+                    "replay_prediction_matched_rows": replay_stats["predictions_with_actual"],
+                    "replay_predictions_without_actual": replay_stats["predictions_without_actual"],
+                    "prediction_match_rate": replay_match_rate,
+                }
+            )
+            if i == len(processable_batches) - 1:
+                record.update(horizon_metrics)
         append_history_jsonl(record, history_path)
 
     history = load_history_jsonl(history_path)
@@ -127,8 +183,26 @@ def main() -> None:
         wape_degradation_threshold=float(cfg["wape_degradation_threshold"]),
     )
 
-    print(f"Processed {len(batches)} weekly batch(es). History saved to {history_path}.")
-    print(f"Latest drift_share={decision['latest_drift_share']:.3f}, clean_wape={decision['latest_clean_wape']}")
+    print(f"Processed {len(processable_batches)} weekly batch(es). History saved to {history_path}.")
+    if not use_synthetic:
+        for cohort, stats in (("reference", reference_stats), ("replay", replay_stats)):
+            print(
+                f"{cohort.capitalize()} prediction alignment: "
+                f"{stats['predictions_with_actual']}/{stats['exported_prediction_rows']} "
+                f"export rows matched actuals; {stats['predictions_without_actual']} had no actual."
+            )
+        print(
+            f"H6 complete horizons={horizon_metrics['horizon_complete_articles']}/"
+            f"{horizon_metrics['horizon_candidate_articles']}, "
+            f"total WAPE={horizon_metrics['horizon_total_wape']}"
+        )
+        latest_wape = decision["latest_horizon_wape"]
+        print(f"Latest drift_share={decision['latest_drift_share']:.3f}, H6_total_wape={latest_wape}")
+    else:
+        print(
+            f"Latest drift_share={decision['latest_drift_share']:.3f}, "
+            f"clean_wape={decision['latest_clean_wape']}"
+        )
     for reason in decision["reasons"]:
         print(f"Trigger reason: {reason}")
     print(f"RETRAIN_TRIGGERED={'true' if decision['retrain'] else 'false'}")

@@ -11,6 +11,30 @@ from monitoring.limitations import flag_known_limitations, split_real_vs_limitat
 from src.evaluation.metrics import concordance_index, evaluate_forecast
 
 
+def _forecast_metrics_allow_zero_actual(y_true, y_pred) -> dict[str, float | None]:
+    actual = [float(value) for value in y_true]
+    predicted = [float(value) for value in y_pred]
+    if not actual:
+        return {
+            "wape": None,
+            "mae": None,
+            "bias": None,
+            "pred_zero_week_fraction": None,
+            "actual_zero_week_fraction": None,
+        }
+    if sum(abs(value) for value in actual) > 0.0:
+        return evaluate_forecast(actual, predicted)
+
+    count = len(actual)
+    return {
+        "wape": None,
+        "mae": sum(abs(y - yhat) for y, yhat in zip(actual, predicted)) / count,
+        "bias": sum(yhat - y for y, yhat in zip(actual, predicted)) / count,
+        "pred_zero_week_fraction": sum(value <= 0.0 for value in predicted) / count,
+        "actual_zero_week_fraction": 1.0,
+    }
+
+
 def _run_evidently_drift(
     reference_pd: pd.DataFrame,
     current_pd: pd.DataFrame,
@@ -92,13 +116,13 @@ def evaluate_weekly_batch(
     )
     clean_df, limitation_df = split_real_vs_limitations(tagged_df)
 
-    raw_metrics = evaluate_forecast(
+    raw_metrics = _forecast_metrics_allow_zero_actual(
         tagged_df[actual_col].to_numpy(),
         tagged_df[pred_col].to_numpy(),
     )
 
-    if clean_df.height > 0 and float(clean_df[actual_col].abs().sum()) > 0.0:
-        clean_metrics = evaluate_forecast(
+    if clean_df.height > 0:
+        clean_metrics = _forecast_metrics_allow_zero_actual(
             clean_df[actual_col].to_numpy(),
             clean_df[pred_col].to_numpy(),
         )
@@ -144,6 +168,73 @@ def evaluate_weekly_batch(
         "clean_c_index": c_index_val,
         "drift_share": drift_summary["drift_share"],
         "dataset_drift": drift_summary["dataset_drift"],
+    }
+
+
+def evaluate_six_week_article_horizons(
+    aligned_df: pl.DataFrame,
+    horizon_weeks: int = 6,
+) -> dict[str, Any]:
+    """Calculate H6 WAPE by summing each complete six-week article horizon first."""
+    if horizon_weeks <= 0:
+        raise ValueError("horizon_weeks must be positive.")
+    required = {"article_id", "week_start", "units_sold", "y_pred"}
+    missing = required - set(aligned_df.columns)
+    if missing:
+        raise ValueError(f"Aligned replay is missing columns: {', '.join(sorted(missing))}.")
+
+    matched = aligned_df.filter(
+        pl.col("y_pred").is_not_null() & pl.col("units_sold").is_not_null()
+    )
+    if matched.is_empty():
+        return {
+            "horizon_weeks": horizon_weeks,
+            "horizon_candidate_articles": 0,
+            "horizon_complete_articles": 0,
+            "horizon_incomplete_articles": 0,
+            "horizon_total_wape": None,
+            "horizon_total_mae": None,
+        }
+
+    aggregations = [
+        pl.col("week_start").sort().alias("_weeks"),
+        pl.col("units_sold").sum().alias("_actual_total"),
+        pl.col("y_pred").sum().alias("_predicted_total"),
+    ]
+    has_age_week = "age_week" in matched.columns
+    if has_age_week:
+        aggregations.append(pl.col("age_week").sort_by("week_start").alias("_ages"))
+    grouped = matched.group_by("article_id").agg(aggregations)
+    candidate_articles = grouped.height
+    actual_totals: list[float] = []
+    predicted_totals: list[float] = []
+
+    for row in grouped.iter_rows(named=True):
+        weeks = row["_weeks"]
+        if len(weeks) != horizon_weeks:
+            continue
+        if any((weeks[index] - weeks[index - 1]).days != 7 for index in range(1, len(weeks))):
+            continue
+        if has_age_week and row["_ages"] != list(range(horizon_weeks)):
+            continue
+        actual_totals.append(float(row["_actual_total"]))
+        predicted_totals.append(float(row["_predicted_total"]))
+
+    complete_articles = len(actual_totals)
+    wape: float | None = None
+    horizon_mae: float | None = None
+    if complete_articles and sum(abs(value) for value in actual_totals) > 0.0:
+        horizon_metrics = evaluate_forecast(actual_totals, predicted_totals)
+        wape = horizon_metrics["wape"]
+        horizon_mae = horizon_metrics["mae"]
+
+    return {
+        "horizon_weeks": horizon_weeks,
+        "horizon_candidate_articles": candidate_articles,
+        "horizon_complete_articles": complete_articles,
+        "horizon_incomplete_articles": candidate_articles - complete_articles,
+        "horizon_total_wape": wape,
+        "horizon_total_mae": horizon_mae,
     }
 
 
