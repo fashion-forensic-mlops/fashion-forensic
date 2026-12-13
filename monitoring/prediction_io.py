@@ -8,7 +8,6 @@ from typing import Any
 
 import polars as pl
 
-
 KEY_COLUMNS = ["article_id", "week_start"]
 PREDICTION_COLUMNS = [*KEY_COLUMNS, "y_pred"]
 
