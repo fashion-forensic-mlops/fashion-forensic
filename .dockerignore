@@ -1,0 +1,14 @@
+.git
+.dvc
+.pytest_cache
+.ruff_cache
+.venv
+__pycache__
+*.py[cod]
+data
+notebooks
+reports
+tests
+M6_HANDOFF.md
+*.log
+*.env

@@ -1,0 +1,17 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+fastapi==0.168.0
+uvicorn==0.56.0
+python-multipart==0.0.34
+streamlit==1.68.0
+requests==2.34.2
+
+joblib==1.6.0
+numpy==2.2.6
+pandas==2.3.3
+Pillow==12.3.0
+PyYAML==6.0.4
+scikit-learn==1.7.2
+scikit-survival==0.25.0
+torch==2.9.0+cpu
+torchvision==0.24.0+cpu
