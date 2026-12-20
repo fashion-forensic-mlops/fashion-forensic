@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from datetime import date, timedelta
+import json
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +184,30 @@ def main() -> None:
         wape_degradation_threshold=float(cfg["wape_degradation_threshold"]),
     )
 
+    decision_path = Path(
+        cfg["paths"].get(
+            "latest_retraining_decision",
+            "reports/monitoring/latest_retraining_decision.json",
+        )
+    )
+    decision_path.parent.mkdir(parents=True, exist_ok=True)
+    decision_record = {
+        "created_at_utc": datetime.now(timezone.utc).isoformat(),  # noqa: UP017 - Python 3.10 support
+        "mode": "synthetic" if use_synthetic else "real",
+        "processed_batches": len(processable_batches),
+        "retrain_triggered": bool(decision["retrain"]),
+        "latest_drift_share": decision["latest_drift_share"],
+        "latest_horizon_wape": decision["latest_horizon_wape"],
+        "wape_limit": decision["wape_limit"],
+        "reasons": decision["reasons"],
+    }
+    decision_path.write_text(
+        json.dumps(decision_record, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
     print(f"Processed {len(processable_batches)} weekly batch(es). History saved to {history_path}.")
+    print(f"Retraining decision saved to {decision_path}.")
     if not use_synthetic:
         for cohort, stats in (("reference", reference_stats), ("replay", replay_stats)):
             print(

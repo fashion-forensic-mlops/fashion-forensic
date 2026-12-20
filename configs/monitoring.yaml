@@ -16,5 +16,6 @@ monitoring:
     reports_dir: "reports/monitoring"
     history_jsonl: "reports/monitoring/monitoring_history.jsonl"
     latest_drift_html: "reports/monitoring/latest_drift_report.html"
+    latest_retraining_decision: "reports/monitoring/latest_retraining_decision.json"
     splits_config: "configs/splits.yaml"
     forecasting_config: "configs/forecasting.yaml"

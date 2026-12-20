@@ -239,10 +239,39 @@ def evaluate_six_week_article_horizons(
 
 
 def append_history_jsonl(record: dict[str, Any], history_path: Path) -> None:
-    """Append a monitoring run record to JSONL history."""
+    """Keep the latest monitoring record for each weekly replay batch."""
     history_path.parent.mkdir(parents=True, exist_ok=True)
-    with history_path.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record) + "\n")
+    records = load_history_jsonl(history_path)
+    positions: dict[str, int] = {}
+    deduplicated: list[dict[str, Any]] = []
+    for previous in records:
+        week_label = previous.get("week_label")
+        if week_label is None:
+            deduplicated.append(previous)
+            continue
+        key = str(week_label)
+        if key in positions:
+            deduplicated[positions[key]] = previous
+        else:
+            positions[key] = len(deduplicated)
+            deduplicated.append(previous)
+
+    week_label = record.get("week_label")
+    if week_label is None:
+        deduplicated.append(record)
+    else:
+        key = str(week_label)
+        if key in positions:
+            deduplicated[positions[key]] = record
+        else:
+            positions[key] = len(deduplicated)
+            deduplicated.append(record)
+
+    temporary_path = history_path.with_name(f"{history_path.name}.tmp")
+    with temporary_path.open("w", encoding="utf-8") as f:
+        for item in deduplicated:
+            f.write(json.dumps(item) + "\n")
+    temporary_path.replace(history_path)
 
 
 def load_history_jsonl(history_path: Path) -> list[dict[str, Any]]:

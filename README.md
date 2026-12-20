@@ -111,15 +111,19 @@ eligible, image-covered `test` cohort for replay. Both cohorts require all six a
 weeks; their exclusive label cutoffs are 2020-03-15 and 2020-09-23, respectively. Preserve
 `article_id` as a string and provide local image paths to the M4 batch exporter.
 
-From the repository root, run:
+The repository contains frozen M4 integration exports under `data/monitoring_inputs/`.
+Pull the matching DVC actual panel and run the same inputs used by GitHub Actions:
 
 ```powershell
+dvc pull data/processed/weekly_panel.parquet
 python -m monitoring.run_monitoring `
-  --reference-predictions "..\m6_artifacts\reference_predictions.csv" `
-  --replay-predictions "..\m6_artifacts\replay_predictions.csv"
+  --reference-predictions "data/monitoring_inputs/reference_predictions.csv" `
+  --replay-predictions "data/monitoring_inputs/replay_predictions.csv"
 ```
 
 H6 WAPE is calculated only on replay: sum actuals and predictions across each article's
 complete six-week horizon (`age_week` 0 through 5), then compare article totals. Incomplete
 horizons are reported and excluded. The retraining threshold compares this result with the
 M4 validation baseline of 0.89322. Use `--demo-synthetic` only for the synthetic demo.
+The weekly real replay, state artifact, and retraining boundary are documented in
+[M6 operations](docs/m6-operations.md).

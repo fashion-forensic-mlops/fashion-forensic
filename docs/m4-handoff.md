@@ -30,7 +30,7 @@ $env:PYTHONPATH = (Resolve-Path .\src).Path
 python -B -m coldstart.batch_sales --articles "..\m6_artifacts\reference_articles.csv" --output "..\m6_artifacts\reference_predictions.csv"
 ~~~
 
-Use a fresh output path outside Git for each batch. The export uses exactly `article_id,week_start,y_pred`. Each success has six rows starting on the Monday of the first-sale week. Read with `pd.read_csv(path, dtype={"article_id": "string"}, parse_dates=["week_start"])` to preserve leading zeros. Input failures are reported by ID on stderr, and an export with rejected inputs exits with code 2. Its CSV contains only the successful articles.
+Use a fresh output path outside Git for each new batch. The frozen exports under `data/monitoring_inputs/` are the checked-in M6 integration fixtures; do not overwrite them with later exports. The export uses exactly `article_id,week_start,y_pred`. Each success has six rows starting on the Monday of the first-sale week. Read with `pd.read_csv(path, dtype={"article_id": "string"}, parse_dates=["week_start"])` to preserve leading zeros. Input failures are reported by ID on stderr, and an export with rejected inputs exits with code 2. Its CSV contains only the successful articles.
 
 Supply separate article lists for reference and replay. To select articles from the DVC snapshot, supply the date boundaries, boundary inclusion rules, and eligible cohort for each period.
 

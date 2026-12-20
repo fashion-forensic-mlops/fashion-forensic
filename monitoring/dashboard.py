@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +16,7 @@ def main() -> None:
     st.set_page_config(page_title="Fashion Forensic - M6 Monitoring", layout="wide")
     st.title("Fashion Forensic — M6 Monitoring & Retraining Dashboard")
 
-    cfg_path = Path("configs/monitoring.yaml")
+    cfg_path = Path(os.environ.get("M6_MONITORING_CONFIG", "configs/monitoring.yaml"))
     with cfg_path.open("r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)["monitoring"]
 

@@ -4,10 +4,32 @@ on:
   schedule:
     - cron: "0 2 * * 1"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run the real M4 replay or a synthetic demo"
+        required: true
+        type: choice
+        options:
+          - real
+          - synthetic
+        default: real
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: m6-monitoring-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   monitor:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MONITORING_MODE: ${{ inputs.mode || 'real' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID || secrets.DVC_ACCESS_KEY_ID || secrets.R2_ACCESS_KEY_ID || secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY || secrets.DVC_SECRET_ACCESS_KEY || secrets.R2_SECRET_ACCESS_KEY || secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
 
     steps:
       - uses: actions/checkout@v4
@@ -17,24 +39,91 @@ jobs:
         with:
           python-version: "3.10"
 
-      - name: Install dependencies
+      - name: Install monitoring and DVC dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install polars pandas numpy pyyaml evidently streamlit pytest ruff
+          pip install polars==2.0.0 pandas==2.3.3 numpy==2.2.6 pyarrow==25.0.1 pyyaml==6.0.4 evidently==0.7.23 "dvc[s3]==3.67.1"
 
-      - name: Run M6 Monitoring (Synthetic Replay)
-        id: run_mon
+      - name: Restore prior replay history
+        if: env.MONITORING_MODE == 'real'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p reports/monitoring
+          previous_run_ids="$(gh run list \
+            --workflow monitoring.yml \
+            --branch "${GITHUB_REF_NAME}" \
+            --limit 20 \
+            --json databaseId,conclusion \
+            --jq '[.[] | select(.conclusion == "success" and (.databaseId | tostring) != env.GITHUB_RUN_ID)] | .[].databaseId')"
+          restored=false
+          while read -r previous_run_id; do
+            [[ -z "$previous_run_id" ]] && continue
+            state_dir="${RUNNER_TEMP}/m6-state-${previous_run_id}"
+            if gh run download "$previous_run_id" --name m6-monitoring-state --dir "$state_dir"; then
+              cp "$state_dir/monitoring_history.jsonl" reports/monitoring/monitoring_history.jsonl
+              echo "Restored history from workflow run $previous_run_id."
+              restored=true
+              break
+            fi
+          done <<< "$previous_run_ids"
+          if [[ "$restored" != true ]]; then
+            echo "No previous successful workflow run; starting with an empty history."
+          fi
+
+      - name: Pull DVC weekly actuals
+        if: env.MONITORING_MODE == 'real'
+        run: |
+          if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+            echo "::error::DVC R2 read credentials were not exposed to this repository. Configure AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (or one of the documented DVC/R2 aliases) as GitHub Actions secrets."
+            exit 1
+          fi
+          dvc pull data/processed/weekly_panel.parquet
+
+      - name: Run real M4 replay
+        if: env.MONITORING_MODE == 'real'
+        id: run_real
+        run: |
+          python -m monitoring.run_monitoring \
+            --reference-predictions data/monitoring_inputs/reference_predictions.csv \
+            --replay-predictions data/monitoring_inputs/replay_predictions.csv | tee monitoring_output.log
+          grep "RETRAIN_TRIGGERED=" monitoring_output.log >> "$GITHUB_OUTPUT"
+
+      - name: Run synthetic demo
+        if: env.MONITORING_MODE == 'synthetic'
+        id: run_synthetic
         run: |
           python -m monitoring.run_monitoring --demo-synthetic | tee monitoring_output.log
           grep "RETRAIN_TRIGGERED=" monitoring_output.log >> "$GITHUB_OUTPUT"
 
-      - name: Check Retraining Status
+      - name: Record retraining handoff
+        if: env.MONITORING_MODE == 'real' && steps.run_real.outputs.RETRAIN_TRIGGERED == 'true'
         run: |
-          echo "RETRAIN_TRIGGERED=${{ steps.run_mon.outputs.RETRAIN_TRIGGERED }}"
+          echo "::warning::M6 retraining trigger recorded. The report artifact contains the reason and metrics; a new model fit and Registry promotion are not configured until the M1 training inputs and W&B Registry access are available."
 
-      - name: Upload Monitoring Reports
+      - name: Add monitoring result to run summary
+        if: always()
+        run: |
+          echo "## M6 monitoring" >> "$GITHUB_STEP_SUMMARY"
+          echo "Mode: ${MONITORING_MODE}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f reports/monitoring/latest_retraining_decision.json ]]; then
+            cat reports/monitoring/latest_retraining_decision.json >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload monitoring reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: monitoring-reports
+          name: m6-monitoring-reports
           path: reports/monitoring/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Save replay history
+        if: success() && env.MONITORING_MODE == 'real'
+        uses: actions/upload-artifact@v4
+        with:
+          name: m6-monitoring-state
+          path: reports/monitoring/monitoring_history.jsonl
+          if-no-files-found: error
+          retention-days: 90
