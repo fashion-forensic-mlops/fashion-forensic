@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 from contextlib import asynccontextmanager
 from datetime import date
@@ -228,6 +229,16 @@ def create_app() -> FastAPI:
             "model_ref": request.app.state.model_ref,
         }
 
+
+    @app.get("/version", tags=["health"])
+    def version(request: Request) -> dict[str, Any]:
+        return {
+            "service_version": app.version,
+            "model_ref": getattr(request.app.state, "model_ref", None),
+            "data_hash": os.environ.get("FASHION_FORENSIC_DATA_HASH") or None,
+            "mode_b_supported": False,
+        }
+
     @app.post("/predict", response_model=PredictionResponse, tags=["prediction"])
     async def predict(
         request: Request,
@@ -243,7 +254,7 @@ def create_app() -> FastAPI:
         history = _parse_first_k_sales(first_k_sales)
         try:
             photo = await _read_upload(image)
-        except ValueError as exc:
+        except (ValueError, NotImplementedError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
             return await anyio.to_thread.run_sync(
