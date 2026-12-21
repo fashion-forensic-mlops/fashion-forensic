@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import threading
 
 import pytest
 
@@ -53,6 +54,7 @@ def test_mode_b_rejected_with_422() -> None:
     app = create_app()
     app.state.predictor = _StubPredictor()
     app.state.model_ref = "registry/forecast:production"
+    app.state.prediction_lock = threading.Lock()
 
     client = TestClient(app)
     resp = client.post(
