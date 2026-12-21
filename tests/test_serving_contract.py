@@ -12,7 +12,9 @@ from serving.api import create_app
 
 
 class _StubPredictor:
-    def predict_product(self, image, sale_date_iso: str):
+    def predict_product(self, image, sale_date_iso: str, first_k_sales=None):
+        if first_k_sales is not None:
+            raise NotImplementedError("Mode B is not supported by this model.")
         return {
             "lifecycle_verdict": "active",
             "expected_lifespan_weeks": 18.0,
