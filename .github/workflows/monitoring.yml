@@ -78,7 +78,7 @@ jobs:
             echo "::error::DVC R2 read credentials were not exposed to this repository. Configure AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (or one of the documented DVC/R2 aliases) as GitHub Actions secrets."
             exit 1
           fi
-          dvc pull data/processed/weekly_panel.parquet
+          dvc pull data/processed/weekly_panel.parquet data/monitoring_inputs/reference_predictions.csv data/monitoring_inputs/replay_predictions.csv
 
       - name: Run real M4 replay
         if: env.MONITORING_MODE == 'real'
